@@ -27,10 +27,6 @@ public class UserController {
         this.notifications = notifications;
     }
 
-    public void sendPasswordReset(String email, String token) {
-        notifications.sendPasswordReset(email, token);
-    }
-
     public Optional<UUID> authenticate(String email, String password) {
         return service.authenticate(email, password);
     }

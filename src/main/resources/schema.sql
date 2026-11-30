@@ -22,6 +22,15 @@ CREATE TABLE IF NOT EXISTS users (
 ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_hash BYTEA;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_expires TIMESTAMPTZ;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_sent TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_request_id UUID;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_key_version TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_nonce BYTEA;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS password_reset_ciphertext BYTEA;
+
+CREATE UNIQUE INDEX IF NOT EXISTS users_password_reset_request_idx
+    ON users (password_reset_request_id) WHERE password_reset_request_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS users_password_reset_expiry_idx
+    ON users (password_reset_expires, id) WHERE password_reset_expires IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS device (
                                       id UUID PRIMARY KEY,
@@ -91,3 +100,23 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
                                                    event_type TEXT NOT NULL,
                                                    envelope JSONB NOT NULL
 );
+
+-- Legacy Outbox rows deliberately retain NULL: their actual age is unknown.
+ALTER TABLE notification_outbox ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ;
+ALTER TABLE notification_outbox ALTER COLUMN created_at SET DEFAULT clock_timestamp();
+
+CREATE TABLE IF NOT EXISTS notification_event_delivery (
+    event_id UUID NOT NULL,
+    channel TEXT NOT NULL CHECK (channel IN ('email', 'telegram')),
+    status TEXT NOT NULL CHECK (status IN ('PROCESSING', 'COMPLETED')),
+    claim_token UUID NOT NULL,
+    lease_until TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    outcome TEXT CHECK (outcome IN ('DELIVERED', 'BUFFERED', 'SKIPPED')),
+    PRIMARY KEY (event_id, channel),
+    CHECK ((status = 'PROCESSING' AND lease_until IS NOT NULL AND outcome IS NULL)
+        OR (status = 'COMPLETED' AND lease_until IS NULL AND outcome IS NOT NULL))
+);
+ALTER TABLE notification_buffer ADD COLUMN IF NOT EXISTS event_id UUID;
+CREATE UNIQUE INDEX IF NOT EXISTS notification_buffer_event_channel_idx
+    ON notification_buffer(event_id, channel) WHERE event_id IS NOT NULL;

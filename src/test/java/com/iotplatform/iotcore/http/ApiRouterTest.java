@@ -27,6 +27,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -59,7 +60,7 @@ class ApiRouterTest {
                 new DeviceController(new DeviceService(deviceRepo, users), notifications, alerts),
                 new UserController(new UserService(users), notifications),
                 new TelemetryController(new TelemetryService(deviceRepo, telemetry, new RuleEngine(rules)), alerts),
-                new NotificationController(notifications),
+                new NotificationController(notifications, null),
                 new RuleController(new RuleService(rules, deviceRepo)));
     }
 
@@ -181,7 +182,7 @@ class ApiRouterTest {
         assertEquals(405, call("GET", "/api/telemetry", null).status());
         assertEquals(405, call("POST", "/api/telemetry/" + UUID.randomUUID(), "{}").status());
         assertEquals(405, call("DELETE", "/api/notifications/settings", null).status());
-        assertEquals(405, call("POST", "/api/notifications/devices/" + UUID.randomUUID() + "/status", null).status());
+        assertEquals(405, call("DELETE", "/api/notifications/devices/" + UUID.randomUUID() + "/status", null).status());
     }
 
     // ---------- устройства ----------
@@ -392,36 +393,24 @@ class ApiRouterTest {
     // ---------- уведомления ----------
 
     @Test
-    void getAndPutSettings() throws Exception {
-        ApiRouter.Response get = call("GET", "/api/notifications/settings", null);
-        assertEquals(200, get.status());
-        assertEquals(20.0, json(get).get("norm"));
-
-        ApiRouter.Response put = call("PUT", "/api/notifications/settings", "{\"norm\":30.0,\"deviation\":2.5}");
-        assertEquals(200, put.status());
-        assertEquals(30.0, json(put).get("norm"));
-        assertEquals(2.5, notifications.settings.deviation());
-    }
-
-    @Test
     void deviceStatus() throws Exception {
-        UUID id = UUID.randomUUID();
-        notifications.stateToReturn = DeviceState.OFF;
-        ApiRouter.Response r = call("GET", "/api/notifications/devices/" + id + "/status", null);
-        assertEquals(200, r.status());
-        assertEquals("OFF", json(r).get("state"));
-        assertEquals(id.toString(), json(r).get("deviceId"));
+        UUID id = existingDevice();
+        ApiRouter.Response response = call("GET", "/api/notifications/devices/" + id + "/status", null);
+        assertEquals(200, response.status());
+        assertEquals(Map.of("deviceId", id.toString(), "state", DeviceState.ON.name()), json(response));
+        assertEquals(List.of(id), notifications.statusRequests);
     }
 
     @Test
     void deviceStatusWithBadUuidGives400() {
         assertEquals(400, call("GET", "/api/notifications/devices/xyz/status", null).status());
+        assertTrue(notifications.statusRequests.isEmpty());
     }
 
     @Test
-    void notificationServiceDownGives501() {
-        notifications.failWith = new UnsupportedOperationException("сервис уведомлений недоступен");
-        assertEquals(501, call("GET", "/api/notifications/settings", null).status());
+    void statusOfMissingDeviceGives404WithoutEnqueue() {
+        assertEquals(404, call("GET", "/api/notifications/devices/" + UUID.randomUUID() + "/status", null).status());
+        assertTrue(notifications.statusRequests.isEmpty());
     }
 
     // ---------- непредвиденные ошибки ----------

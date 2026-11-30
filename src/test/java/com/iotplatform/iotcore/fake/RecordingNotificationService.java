@@ -5,7 +5,6 @@ import com.iotplatform.iotcore.check.TelemetryCheckResult;
 import com.iotplatform.iotcore.dto.DeviceDto;
 import com.iotplatform.iotcore.dto.TelemetryDto;
 import com.iotplatform.iotcore.dto.UserResponse;
-import com.iotplatform.iotcore.model.DeviceState;
 import com.iotplatform.iotcore.service.NotificationService;
 
 import java.util.ArrayList;
@@ -14,7 +13,6 @@ import java.util.UUID;
 
 /**
  * NotificationService, который никуда не ходит по сети, а только запоминает вызовы.
- * Ответы для запросов можно задать полями.
  */
 public class RecordingNotificationService extends NotificationService {
     public record BatteryEvent(UUID deviceId, BatteryCheckResult result) {}
@@ -25,14 +23,9 @@ public class RecordingNotificationService extends NotificationService {
     public final List<BatteryEvent> batteryLow = new ArrayList<>();
     public final List<TelemetryEvent> telemetryAlerts = new ArrayList<>();
     public final List<UUID> statusRequests = new ArrayList<>();
-    public final List<Settings> updatedSettings = new ArrayList<>();
-
-    public DeviceState stateToReturn = DeviceState.ON;
-    public Settings settings = new Settings(20.0, 5.0);
-    public RuntimeException failWith;   // если задано, запросы бросают это исключение
 
     public RecordingNotificationService() {
-        super("http://localhost:1", (type, body) -> { throw new AssertionError(type); });   // адрес не используется
+        super((type, body) -> { throw new AssertionError(type); });
     }
 
     @Override
@@ -56,23 +49,7 @@ public class RecordingNotificationService extends NotificationService {
     }
 
     @Override
-    public DeviceState sendDeviceStatus(UUID deviceId) {
+    public void requestDeviceStatus(UUID deviceId) {
         statusRequests.add(deviceId);
-        if (failWith != null) throw failWith;
-        return stateToReturn;
-    }
-
-    @Override
-    public Settings getDefaults() {
-        if (failWith != null) throw failWith;
-        return settings;
-    }
-
-    @Override
-    public Settings updateDefaults(Settings s) {
-        if (failWith != null) throw failWith;
-        updatedSettings.add(s);
-        settings = s;
-        return s;
     }
 }

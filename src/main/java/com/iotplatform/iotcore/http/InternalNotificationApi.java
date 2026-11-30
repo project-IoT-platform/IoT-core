@@ -7,6 +7,14 @@ import com.iotplatform.iotcore.db.DatabaseUtils;
 import com.iotplatform.iotcore.exception.DeviceNotFoundException;
 import com.iotplatform.iotcore.exception.UserNotFoundException;
 
+import com.iotplatform.iotcore.repository.NotificationDeliveryRepository.BufferEntry;
+import com.iotplatform.iotcore.service.NotificationDeliveryService;
+
+import com.iotplatform.iotcore.exception.ValidationException;
+import com.iotplatform.iotcore.service.NotificationService.Settings;
+import com.iotplatform.iotcore.service.NotificationSettingsService;
+import com.iotplatform.iotcore.service.PasswordRecovery;
+
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -20,13 +28,20 @@ import java.util.concurrent.Callable;
 public final class InternalNotificationApi {
     private final DatabaseUtils db;
     private final String token;
+    private final NotificationSettingsService settings;
+    private final PasswordRecovery recovery;
+    private final NotificationDeliveryService deliveries;
     private final DeviceController devices;
     private final UserController users;
 
     public InternalNotificationApi(
-            DatabaseUtils db, String token, DeviceController devices, UserController users) {
+            DatabaseUtils db, String token, DeviceController devices, UserController users,
+            NotificationSettingsService settings, PasswordRecovery recovery) {
         this.db = db;
+        this.deliveries = new NotificationDeliveryService(db);
         this.token = token;
+        this.settings = settings;
+        this.recovery = recovery;
         this.devices = devices;
         this.users = users;
     }
@@ -152,6 +167,14 @@ public final class InternalNotificationApi {
             return result == null
                     ? new ApiRouter.Response(204, null)
                     : new ApiRouter.Response(200, Json.MAPPER.writeValueAsBytes(result));
+        } catch (ValidationException e) {
+            try {
+                return new ApiRouter.Response(400, Json.MAPPER.writeValueAsBytes(e.getErrors()));
+            } catch (com.fasterxml.jackson.core.JsonProcessingException serialization) {
+                return new ApiRouter.Response(500, null);
+            }
+        } catch (NotificationDeliveryService.Conflict e) {
+            return new ApiRouter.Response(409, null);
         } catch (Missing | DeviceNotFoundException | UserNotFoundException e) {
             return new ApiRouter.Response(404, null);
         } catch (IllegalArgumentException
@@ -160,7 +183,7 @@ public final class InternalNotificationApi {
             return new ApiRouter.Response(400, null);
         } catch (Exception e) {
             org.slf4j.LoggerFactory.getLogger(getClass())
-                    .error("Internal notification API failed", e);
+                    .error("Internal notification API failed: {}", e.getClass().getSimpleName());
             return new ApiRouter.Response(500, null);
         }
     }
@@ -199,6 +222,15 @@ public final class InternalNotificationApi {
         return v.intValue();
     }
 
+    private static Double settingNumber(JsonNode body, String name) {
+        if (body == null || body.isNull()) return null;
+        if (!body.isObject()) throw new IllegalArgumentException();
+        if (!body.hasNonNull(name)) return null;
+        var value = body.get(name);
+        if (!value.isNumber()) throw new ValidationException(Map.of(name, "должно быть числом"));
+        return value.doubleValue();
+    }
+
     private static double number(JsonNode n, String k) {
         var v = field(n, k);
         if (!v.isNumber() || !Double.isFinite(v.doubleValue()))
@@ -221,8 +253,58 @@ public final class InternalNotificationApi {
         return r.getObject(k, OffsetDateTime.class).toInstant().toString();
     }
 
+    private Object eventDelivery(String[] path, JsonNode body) throws Exception {
+        UUID event = strictUuid(path[2]);
+        String channel = channel(path[3]);
+        if (path[4].equals("claim")) {
+            if (body != null && (!body.isObject() || !body.isEmpty())) throw new IllegalArgumentException();
+            var claim = deliveries.claim(event, channel);
+            return switch (claim.state()) {
+                case ACQUIRED -> Map.of("state", claim.state(), "claimToken", claim.claimToken(),
+                        "leaseUntil", claim.leaseUntil().toString());
+                case BUSY -> Map.of("state", claim.state(), "leaseUntil", claim.leaseUntil().toString());
+                case COMPLETED -> Map.of("state", claim.state());
+            };
+        }
+        UUID token = strictUuid(text(body, "claimToken"));
+        switch (path[4]) {
+            case "complete" -> deliveries.complete(event, channel, token,
+                    NotificationDeliveryService.Outcome.valueOf(text(body, "outcome")));
+            case "release" -> deliveries.release(event, channel, token);
+            case "buffer" -> {
+                if (!channel.equals(text(body, "channel"))) throw new IllegalArgumentException();
+                if (!event.equals(strictUuid(text(body, "eventId")))) {
+                    throw new IllegalArgumentException();
+                }
+                deliveries.buffer(event, channel, token, bufferEntry(body));
+            }
+            default -> throw new Missing();
+        }
+        return null;
+    }
+
+    private static UUID strictUuid(String text) {
+        UUID value = uuid(text);
+        if (!value.toString().equalsIgnoreCase(text)) throw new IllegalArgumentException();
+        return value;
+    }
+
+    private static BufferEntry bufferEntry(JsonNode body) throws Exception {
+        var details = field(body, "details");
+        if (!details.isObject()) throw new IllegalArgumentException();
+        for (var value : details) if (!value.isTextual()) throw new IllegalArgumentException();
+        String device = optional(body, "deviceId");
+        return new BufferEntry(uuid(text(body, "userId")), text(body, "type"),
+                device == null ? null : uuid(device), optional(body, "deviceName"),
+                Instant.parse(text(body, "time")), optional(body, "description"),
+                Json.MAPPER.writeValueAsString(details), text(body, "telegramText"));
+    }
+
     private Object dispatch(String m, String[] p, Map<String, String> q, JsonNode n)
             throws Exception {
+        if (p.length == 5 && p[1].equals("events") && m.equals("POST")) {
+            return eventDelivery(p, n);
+        }
         if (p.length == 3 && m.equals("GET")) {
             if (p[1].equals("devices")) return devices.getById(uuid(p[2]));
             if (p[1].equals("users")) return users.getById(uuid(p[2]));
@@ -272,18 +354,18 @@ public final class InternalNotificationApi {
                         .orElseThrow(Missing::new);
         }
         if (p.length == 2 && p[1].equals("settings")) {
-            if (m.equals("GET"))
-                return db.query(
-                                "SELECT norm,deviation FROM notification_defaults WHERE id=1",
-                                r -> map("norm", r.getDouble(1), "deviation", r.getDouble(2)))
-                        .get(0);
+            if (m.equals("GET")) return settings.getDefaults();
             if (m.equals("PUT")) {
-                double norm = number(n, "norm"), dev = number(n, "deviation");
-                if (dev < 0) throw new IllegalArgumentException();
-                db.update(
-                        "UPDATE notification_defaults SET norm=?,deviation=? WHERE id=1",
-                        norm,
-                        dev);
+                var updated = settings.updateDefaults(new Settings(settingNumber(n, "norm"),
+                        settingNumber(n, "deviation")));
+                return "representation".equals(q.get("return")) ? updated : null;
+            }
+        }
+        if (p.length == 3 && p[1].equals("password-recoveries")) {
+            UUID requestId = strictUuid(p[2]);
+            if (m.equals("GET")) return recovery.lookup(requestId).orElseThrow(Missing::new);
+            if (m.equals("DELETE")) {
+                recovery.eraseMaterial(requestId);
                 return null;
             }
         }
@@ -301,23 +383,7 @@ public final class InternalNotificationApi {
         }
         if (p.length == 2 && p[1].equals("buffer")) {
             if (m.equals("POST")) {
-                var details = field(n, "details");
-                if (!details.isObject()) throw new IllegalArgumentException();
-                for (var v : details) if (!v.isTextual()) throw new IllegalArgumentException();
-                String device = optional(n, "deviceId");
-                db.update(
-                        "INSERT INTO"
-                                + " notification_buffer(user_id,channel,type,device_id,device_name,event_time,description,details,telegram_text)"
-                                + " VALUES (?,?,?,?,?,?,?,?,?)",
-                        uuid(text(n, "userId")),
-                        channel(text(n, "channel")),
-                        text(n, "type"),
-                        device == null ? null : uuid(device),
-                        optional(n, "deviceName"),
-                        Instant.parse(text(n, "time")),
-                        optional(n, "description"),
-                        Json.MAPPER.writeValueAsString(details),
-                        text(n, "telegramText"));
+                deliveries.enqueueLegacy(channel(text(n, "channel")), bufferEntry(n));
                 return null;
             }
             if (m.equals("GET")) {

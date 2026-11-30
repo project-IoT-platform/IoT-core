@@ -69,6 +69,10 @@ public class HttpApi {
      *
      * @throws IllegalStateException если порт занят или сервер не удалось запустить (ресурсы при этом освобождаются)
      */
+    public void setPasswordRecovery(com.iotplatform.iotcore.service.PasswordRecovery recovery) {
+        router.setPasswordRecovery(recovery);
+    }
+
     public void setInternalNotifications(InternalNotificationApi internal) { router.setInternal(internal); }
 
     public void setDatabase(com.iotplatform.iotcore.db.DatabaseUtils database) {
