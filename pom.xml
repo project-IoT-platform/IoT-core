@@ -10,6 +10,7 @@
 	<packaging>jar</packaging>
 
 	<properties>
+		<platform.it.exclude>**/PlatformNotificationIT.java</platform.it.exclude>
 		<maven.compiler.release>25</maven.compiler.release>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 		<jackson.version>2.20.0</jackson.version>
@@ -72,6 +73,18 @@
 			<version>1.5.32</version>
 			<scope>runtime</scope>
 		</dependency>
+		<dependency>
+			<groupId>org.testcontainers</groupId>
+			<artifactId>testcontainers</artifactId>
+			<version>2.0.4</version>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.testcontainers</groupId>
+			<artifactId>testcontainers-postgresql</artifactId>
+			<version>2.0.4</version>
+			<scope>test</scope>
+		</dependency>
 	</dependencies>
 
 	<build>
@@ -86,8 +99,35 @@
 				<artifactId>maven-surefire-plugin</artifactId>
 				<version>3.5.3</version>
 			</plugin>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-failsafe-plugin</artifactId>
+				<version>3.5.3</version>
+				<configuration>
+					<failIfNoTests>true</failIfNoTests>
+					<excludes>
+						<exclude>${platform.it.exclude}</exclude>
+					</excludes>
+				</configuration>
+				<executions>
+					<execution>
+						<goals>
+							<goal>integration-test</goal>
+							<goal>verify</goal>
+						</goals>
+					</execution>
+				</executions>
+			</plugin>
 		</plugins>
 	</build>
+	<profiles>
+		<profile>
+			<id>platform-it</id>
+			<properties>
+				<platform.it.exclude>**/*$*.java</platform.it.exclude>
+			</properties>
+		</profile>
+	</profiles>
 </project>
 
 

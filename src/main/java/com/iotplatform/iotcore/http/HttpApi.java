@@ -30,7 +30,7 @@ public class HttpApi {
     private static final CorsConfig FRONTEND_CORS = CorsConfigBuilder
             .forOrigins("http://localhost:3001", "http://127.0.0.1:3001")
             .allowedRequestMethods(HttpMethod.GET, HttpMethod.POST, HttpMethod.PUT, HttpMethod.DELETE)
-            .allowedRequestHeaders(HttpHeaderNames.CONTENT_TYPE)
+            .allowedRequestHeaders(HttpHeaderNames.CONTENT_TYPE, HttpHeaderNames.AUTHORIZATION)
             .build();
 
     private static final int MAX_BODY_BYTES = 1024 * 1024;
@@ -69,6 +69,10 @@ public class HttpApi {
      *
      * @throws IllegalStateException если порт занят или сервер не удалось запустить (ресурсы при этом освобождаются)
      */
+    public void setPasswordRecovery(com.iotplatform.iotcore.service.PasswordRecovery recovery) {
+        router.setPasswordRecovery(recovery);
+    }
+
     public void setInternalNotifications(InternalNotificationApi internal) { router.setInternal(internal); }
 
     public void setDatabase(com.iotplatform.iotcore.db.DatabaseUtils database) {

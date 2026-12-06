@@ -28,7 +28,8 @@ final class ApiHandler extends SimpleChannelInboundHandler<FullHttpRequest> {
     protected void channelRead0(ChannelHandlerContext ctx, FullHttpRequest request) {
         // есл кл шлт поломанный http
         if (!request.decoderResult().isSuccess()) {
-            log.warn("Malformed HTTP request from {}: {}", ctx.channel().remoteAddress(), request.decoderResult().cause());
+            log.warn("Malformed HTTP request from {}: {}", ctx.channel().remoteAddress(),
+                    request.decoderResult().cause().getClass().getSimpleName());
             send(ctx, request, new ApiRouter.Response(400, null), false);
             return;
         }
@@ -51,6 +52,9 @@ final class ApiHandler extends SimpleChannelInboundHandler<FullHttpRequest> {
         if (response.body() != null) {
             httpResponse.headers().set(HttpHeaderNames.CONTENT_TYPE, "application/json; charset=utf-8");
         }
+        if (request.uri().startsWith("/internal/notifications/")) {
+            httpResponse.headers().set(HttpHeaderNames.CACHE_CONTROL, HttpHeaderValues.NO_STORE);
+        }
         if (response.status() != 204) {
             httpResponse.headers().set(HttpHeaderNames.CONTENT_LENGTH, content.readableBytes());
         }
@@ -70,7 +74,7 @@ final class ApiHandler extends SimpleChannelInboundHandler<FullHttpRequest> {
 
     @Override
     public void exceptionCaught(ChannelHandlerContext ctx, Throwable cause) {
-        log.error("Connection error", cause);
+        log.error("Connection error: {}", cause.getClass().getSimpleName());
         ctx.close();
     }
 }

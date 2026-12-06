@@ -18,6 +18,9 @@ public class UserEntity {
     private LocalDate dateOfBirth;
     private byte[] passwordHash;
     private UserRole role;
+    private boolean confirmed;
+    public boolean isConfirmed() { return confirmed; }
+    public void setConfirmed(boolean confirmed) { this.confirmed = confirmed; }
 
     /**
      * Создаёт пустую сущность: {@code id} и {@code email} равны {@code null}.

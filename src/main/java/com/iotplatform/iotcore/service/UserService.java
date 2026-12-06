@@ -36,7 +36,11 @@ public class UserService {
     public Optional<UUID> authenticate(String email, String password) {
         Optional<UserEntity> user = users.findByEmail(normalizeEmail(email));
         byte[] hash = user.map(UserEntity::getPasswordHash).orElse(null);
-        return PasswordHasher.matches(password, hash) ? user.map(UserEntity::getId) : Optional.empty();
+        return PasswordHasher.matches(password, hash) ? user.filter(UserEntity::isConfirmed).map(UserEntity::getId) : Optional.empty();
+    }
+
+    public boolean needsConfirmation(String email, String password) {
+        return users.findByEmail(normalizeEmail(email)).filter(u -> !u.isConfirmed() && PasswordHasher.matches(password, u.getPasswordHash())).isPresent();
     }
 
     static String normalizeEmail(String email) {

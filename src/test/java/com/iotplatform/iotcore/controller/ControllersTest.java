@@ -18,7 +18,6 @@ import com.iotplatform.iotcore.model.RuleOperator;
 import com.iotplatform.iotcore.model.UserRole;
 import com.iotplatform.iotcore.service.AlertService;
 import com.iotplatform.iotcore.service.DeviceService;
-import com.iotplatform.iotcore.service.NotificationService;
 import com.iotplatform.iotcore.service.RuleEngine;
 import com.iotplatform.iotcore.service.TelemetryService;
 import com.iotplatform.iotcore.service.UserService;
@@ -26,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -59,7 +59,7 @@ class ControllersTest {
         deviceController = new DeviceController(new DeviceService(devices, users), notifications, alerts);
         userController = new UserController(new UserService(users), notifications);
         telemetryController = new TelemetryController(new TelemetryService(devices, telemetry, new RuleEngine(rules)), alerts);
-        notificationController = new NotificationController(notifications);
+        notificationController = new NotificationController(notifications, null);
     }
 
     private static DeviceDto device(UUID id) {
@@ -202,23 +202,14 @@ class ControllersTest {
     // ---------- NotificationController ----------
 
     @Test
-    void sendDeviceStatusReturnsIdAndState() {
+    void requestDeviceStatusReturnsDeviceIdAndState() {
         UUID id = UUID.randomUUID();
-        notifications.stateToReturn = DeviceState.OFF;
+        DeviceDto device = device(id);
+        device.setState(DeviceState.OFF);
 
-        Map<String, Object> result = notificationController.sendDeviceStatus(id);
+        Map<String, Object> result = notificationController.requestDeviceStatus(device);
 
-        assertEquals(id, result.get("deviceId"));
-        assertEquals(DeviceState.OFF, result.get("state"));
-        assertEquals(1, notifications.statusRequests.size());
-    }
-
-    @Test
-    void settingsArePassedThrough() {
-        assertEquals(notifications.settings, notificationController.getSettings());
-
-        NotificationService.Settings s = new NotificationService.Settings(30.0, 1.0);
-        assertEquals(s, notificationController.updateSettings(s));
-        assertEquals(s, notifications.updatedSettings.get(0));
+        assertEquals(Map.of("deviceId", id, "state", DeviceState.OFF), result);
+        assertEquals(List.of(id), notifications.statusRequests);
     }
 }

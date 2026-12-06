@@ -132,7 +132,7 @@ public class PostgresUserRepository implements UserRepository {
 
     private static UserEntity mapRow(ResultSet rs) throws DatabaseException {
         try {
-            return new UserEntity(
+            UserEntity user = new UserEntity(
                     rs.getObject("id", UUID.class),
                     rs.getString("username"),
                     rs.getString("email"),
@@ -140,6 +140,8 @@ public class PostgresUserRepository implements UserRepository {
                     rs.getObject("birthdate", LocalDate.class),
                     rs.getBytes("password_hash"),
                     UserRole.valueOf(rs.getString("user_role").toUpperCase(Locale.ROOT)));
+            user.setConfirmed(rs.getBoolean("is_confirmed"));
+            return user;
         } catch (SQLException e) {
             throw new DatabaseException("Ошибка преобразования в класс Java", e);
         }

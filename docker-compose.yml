@@ -7,18 +7,34 @@ services:
       POSTGRES_USER: iot
       POSTGRES_PASSWORD: iot
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - iot-db-data:/var/lib/postgresql/data
-
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 6
 
   rabbitmq:
-    image: rabbitmq:4.1
+    image: rabbitmq:4.1-management
     ports:
       - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
     volumes:
       - iot-broker-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
 
 volumes:
   iot-db-data:
   iot-broker-data:
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24

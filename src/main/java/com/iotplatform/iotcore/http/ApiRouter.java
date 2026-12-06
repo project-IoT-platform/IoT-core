@@ -28,6 +28,7 @@ import java.util.function.Supplier;
 import com.iotplatform.iotcore.db.DatabaseUtils;
 
 import com.iotplatform.iotcore.controller.RuleController;
+import com.iotplatform.iotcore.service.PasswordRecovery;
 import com.iotplatform.iotcore.dto.RuleDto;
 import com.iotplatform.iotcore.exception.RuleNotFoundException;
 import org.slf4j.Logger;
@@ -39,6 +40,7 @@ final class ApiRouter {
     record Response(int status, byte[] body) {}
     private record PasswordForm(String email, String token, String currentPassword, String password) {}
     private record ManufacturerForm(UUID userId, String manufacturer) {}
+    private record ConfirmationForm(String email, UUID id) {}
     private record LoginRequest(String email, String password) {}
 
     private final DeviceController deviceController;
@@ -62,14 +64,17 @@ final class ApiRouter {
 
     private InternalNotificationApi internal;
     private DatabaseUtils database;
+    private PasswordRecovery recovery;
 
     void setDatabase(DatabaseUtils database) { this.database = database; }
+    void setPasswordRecovery(PasswordRecovery recovery) { this.recovery = recovery; }
 
     private <T> T transaction(Supplier<T> work) {
         return database == null ? work.get() : database.transaction(work);
     }
     void setInternal(InternalNotificationApi internal) { this.internal = internal; }
     Response handle(String method, String uri, byte[] body, String authorization) {
+        if (database != null && uri.startsWith("/api/provision/")) return new ProvisioningApi(database, telemetryController, deviceController).handle(method, uri, body, authorization);
         if (internal != null && (uri.equals("/internal/notifications") || uri.startsWith("/internal/notifications/")))
             return internal.handle(method, uri, body, authorization);
         return handle(method, uri, body);
@@ -79,39 +84,35 @@ final class ApiRouter {
         long start = System.nanoTime();
         Response response = route(method, uri, body);
         long ms = (System.nanoTime() - start) / 1_000_000;
-        String line = method + " " + uri + " -> " + response.status() + " (" + ms + " мс)";
-        if (response.status() >= 500) {
-            log.error(line + " " + text(response.body()));
-        } else if (response.status() >= 400) {
-            log.warn(line + " " + text(response.body()));
-        } else {
-            log.info(line);
-        }
+        String line = method + " " + requestPathForLog(uri) + " -> " + response.status() + " (" + ms + " мс)";
+        if (response.status() >= 500) log.error(line);
+        else if (response.status() >= 400) log.warn(line);
+        else log.info(line);
         return response;
     }
 
-    private static String text(byte[] bytes) {
-        if (bytes == null) return "";
-        String s = new String(bytes, StandardCharsets.UTF_8);
-        return s.length() > 500 ? s.substring(0, 500) + "…" : s;
+    private static String requestPathForLog(String uri) {
+        int query = uri.indexOf('?');
+        return query < 0 ? uri : uri.substring(0, query);
     }
 
     private Response route(String method, String uri, byte[] body) {
         try {
             return dispatch(method, uri, body);
         } catch (JsonProcessingException e) {
-            log.debug("400 {} {}: invalid JSON", method, uri);
+            log.debug("400 {} {}: invalid JSON", method, requestPathForLog(uri));
             return json(400, Map.of("error", "Некорректный JSON: " + e.getOriginalMessage()));
         } catch (ValidationException e) {
-            log.debug("400 {} {}: {}", method, uri, e.getErrors());
+            log.debug("400 {} {}: invalid request", method, requestPathForLog(uri));
             return json(400, e.getErrors());
         } catch (DeviceNotFoundException | UserNotFoundException | RuleNotFoundException e) {
-            log.debug("404 {} {}: {}", method, uri, e.getMessage());
+            log.debug("404 {} {}", method, requestPathForLog(uri));
             return json(404, Map.of("error", String.valueOf(e.getMessage())));
         } catch (UnsupportedOperationException e) {
             return json(501, Map.of("error", "Ещё не реализовано: " + e.getMessage()));
         } catch (Exception e) {
-            log.error("Internal error while handling {} {}", method, uri, e);
+            log.error("Internal error while handling {} {}: {}", method, requestPathForLog(uri),
+                    e.getClass().getSimpleName());
             return json(500, Map.of("error", "Внутренняя ошибка сервера"));
         }
     }
@@ -128,30 +129,44 @@ final class ApiRouter {
             path = path.substring(0, path.length() - 1);
         }
 
+        if (path.equals("/api/users/confirm")) {
+            if (!method.equals("POST")) return methodNotAllowed();
+            if (database == null) return notFound();
+            var form = read(body, ConfirmationForm.class);
+            if (form.email() == null || form.id() == null) return json(400, Map.of("error", "Введите почту и ID"));
+            int count = database.update("UPDATE users SET is_confirmed=TRUE WHERE id=? AND email=? AND NOT is_confirmed", form.id(), form.email().trim().toLowerCase(java.util.Locale.ROOT));
+            return count == 1 ? empty(204) : json(400, Map.of("error", "Неверный ID или аккаунт уже подтверждён"));
+        }
         if (path.equals("/api/login")) {
             return method.equals("POST") ? login(body) : methodNotAllowed();
         }
 
         if (path.equals("/api/password/request") || path.equals("/api/password/reset")) {
             if (!method.equals("POST")) return methodNotAllowed();
-            if (database == null) return notFound();
-            var recovery = new com.iotplatform.iotcore.service.PasswordRecovery(database, userController::sendPasswordReset);
+            if (recovery == null) return notFound();
             var form = read(body, PasswordForm.class);
             if (path.endsWith("/request")) {
-                recovery.request(form.email());
+                try {
+                    recovery.request(form.email());
+                } catch (ValidationException invalidInput) {
+                    throw invalidInput;
+                } catch (RuntimeException unavailable) {
+                    // Infrastructure failures must not distinguish existing accounts from unknown addresses.
+                    log.error("Password recovery request could not be recorded: {}",
+                            unavailable.getClass().getSimpleName());
+                }
                 return empty(202);
             }
             return recovery.reset(form.token(), form.password()) ? empty(204)
-                    : json(400, Map.of("error", "Ссылка недействительна или просрочена"));
+                    : json(400, Map.of("error", "Код недействителен или просрочен"));
         }
 
         String[] parts = path.split("/");
         if (parts.length == 5 && parts[1].equals("api") && parts[2].equals("users")
                 && parts[4].equals("password")) {
             if (!method.equals("PUT")) return methodNotAllowed();
-            if (database == null) return notFound();
+            if (recovery == null) return notFound();
             var form = read(body, PasswordForm.class);
-            var recovery = new com.iotplatform.iotcore.service.PasswordRecovery(database, userController::sendPasswordReset);
             return recovery.change(uuid(parts[3]), form.currentPassword(), form.password()) ? empty(204)
                     : json(400, Map.of("error", "Текущий пароль неверен"));
         }
@@ -266,8 +281,10 @@ final class ApiRouter {
                 || credentials.password() == null || credentials.password().isEmpty()) {
             return json(400, Map.of("error", "Введите email и пароль"));
         }
+        if (recovery != null) recovery.activatePassword(credentials.email(), credentials.password());
+        if (userController.needsConfirmation(credentials.email(), credentials.password())) return json(403, Map.of("error", "EMAIL_NOT_CONFIRMED"));
         return userController.authenticate(credentials.email(), credentials.password())
-                .map(id -> json(200, Map.of("id", id)))
+                .map(id -> { if (database == null) return json(200, Map.of("id", id)); String token = ProvisioningApi.token(); database.update("INSERT INTO provisioning_session(token_hash,user_id) VALUES (?,?)", ProvisioningApi.hash(token), id); return json(200, Map.of("id", id, "sessionToken", token)); })
                 .orElseGet(() -> json(401, Map.of("error", "Неверный email или пароль")));
     }
 
@@ -320,19 +337,23 @@ final class ApiRouter {
 
     private Response users(String method, UUID id, byte[] body) throws IOException {
         if (method.equals("GET") && id != null) {
-            return json(200, userController.getById(id));   // в users(...): userController.getById(id)
+            if (database != null && database.query("SELECT id FROM users WHERE id=? AND is_confirmed", rs -> rs.getObject(1, UUID.class), id).isEmpty()) return notFound();
+            return json(200, userController.getById(id));
         }
         if (method.equals("POST") && id == null) {
             UserDto dto = read(body, UserDto.class);
-            return json(201, transaction(() -> userController.create(dto)));
+            transaction(() -> userController.create(dto));
+            return json(201, Map.of("status", "PENDING_CONFIRMATION"));
         }
         if (method.equals("PUT") && id != null) {
+            if (database != null && database.query("SELECT id FROM users WHERE id=? AND is_confirmed", rs -> rs.getObject(1, UUID.class), id).isEmpty()) return notFound();
             UserDto dto = read(body, UserDto.class);
             if (dto.getPassword() != null)
                 return json(400, Map.of("error", "Для смены пароля используйте форму безопасности"));
             return json(200, transaction(() -> userController.update(id, dto)));
         }
         if (method.equals("DELETE") && id != null) {
+            if (database != null && database.query("SELECT id FROM users WHERE id=? AND is_confirmed", rs -> rs.getObject(1, UUID.class), id).isEmpty()) return notFound();
             userController.delete(id);
             return empty(204);
         }
@@ -413,8 +434,9 @@ final class ApiRouter {
             } catch (IllegalArgumentException e) {
                 return json(400, Map.of("id", "некорректный UUID в адресе"));
             }
-            if (method.equals("GET")) return json(200, notificationController.sendDeviceStatus(id));
-            return methodNotAllowed();
+            if (!method.equals("GET") && !method.equals("POST")) return methodNotAllowed();
+            var result = transaction(() -> notificationController.requestDeviceStatus(deviceController.getById(id)));
+            return method.equals("POST") ? empty(202) : json(200, result);
         }
         return notFound();
     }

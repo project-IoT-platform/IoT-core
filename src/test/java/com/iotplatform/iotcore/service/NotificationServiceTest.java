@@ -8,67 +8,25 @@ import com.iotplatform.iotcore.dto.TelemetryDto;
 import com.iotplatform.iotcore.dto.UserResponse;
 import com.iotplatform.iotcore.http.Json;
 import com.iotplatform.iotcore.model.UserRole;
-import com.iotplatform.iotcore.exception.DeviceNotFoundException;
-import com.iotplatform.iotcore.exception.ValidationException;
 import com.iotplatform.iotcore.model.DeviceState;
-import com.sun.net.httpserver.HttpServer;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.io.IOException;
-import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.net.ServerSocket;
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/**
- * Проверяем NotificationService против маленького HTTP-сервера из JDK,
- * который притворяется сервисом уведомлений. Сеть наружу не нужна.
- */
+/** Проверяет полезную нагрузку событий, передаваемых в Outbox. */
 class NotificationServiceTest {
+    record Received(String path, String body) {}
 
-    record Received(String method, String path, String body) {}
-    record Answer(int status, String body) {}
-
-    private HttpServer server;
     private final BlockingQueue<Received> received = new LinkedBlockingQueue<>();
-    private final Map<String, Answer> answers = new ConcurrentHashMap<>();   // ключ: "METHOD /path"
-    private NotificationService service;
-
-    @BeforeEach
-    void startFakeServer() throws IOException {
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/", exchange -> {
-            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            String path = exchange.getRequestURI().getPath();
-            received.add(new Received(exchange.getRequestMethod(), path, body));
-            Answer a = answers.getOrDefault(exchange.getRequestMethod() + " " + path, new Answer(200, "{}"));
-            byte[] bytes = a.body().getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(a.status(), bytes.length == 0 ? -1 : bytes.length);
-            try (OutputStream out = exchange.getResponseBody()) {
-                out.write(bytes);
-            }
-        });
-        server.start();
-        // слэш в конце должен отрезаться конструктором
-        service = new NotificationService("http://127.0.0.1:" + server.getAddress().getPort() + "/",
-                (type, payload) -> received.add(new Received(null, type, Json.MAPPER.valueToTree(payload).toString())));
-    }
-
-    @AfterEach
-    void stopFakeServer() {
-        server.stop(0);
-    }
+    private final NotificationService service = new NotificationService(
+            (type, payload) -> received.add(new Received(type, Json.MAPPER.valueToTree(payload).toString())));
 
     private Received next() throws InterruptedException {
         Received r = received.poll(5, TimeUnit.SECONDS);
@@ -133,101 +91,19 @@ class NotificationServiceTest {
 
     @Test
     void outboxFailurePropagatesForRollback() {
-        NotificationService broken = new NotificationService("http://127.0.0.1:1",
+        NotificationService broken = new NotificationService(
                 (type, payload) -> { throw new IllegalStateException("outbox failure"); });
         assertThrows(IllegalStateException.class, () -> broken.notifyDeviceRegistered(
                 new DeviceDto(UUID.randomUUID(), null, "n", "m", 5, DeviceState.ON, null, null)));
     }
 
-    // ---------- статус устройства ----------
-
     @Test
-    void sendDeviceStatusReturnsState() throws Exception {
+    void statusEventContainsOnlyTheRequestedDeviceId() throws Exception {
         UUID id = UUID.randomUUID();
-        answers.put("POST /devices/" + id + "/status", new Answer(200, "{\"state\":\"OFF\"}"));
-
-        assertEquals(DeviceState.OFF, service.sendDeviceStatus(id));
-        assertEquals("POST", next().method());
-    }
-
-    @Test
-    void sendDeviceStatus404MeansDeviceNotFound() {
-        UUID id = UUID.randomUUID();
-        answers.put("POST /devices/" + id + "/status", new Answer(404, "{}"));
-        assertThrows(DeviceNotFoundException.class, () -> service.sendDeviceStatus(id));
-    }
-
-    @Test
-    void sendDeviceStatusOtherErrorMeansUnavailable() {
-        UUID id = UUID.randomUUID();
-        answers.put("POST /devices/" + id + "/status", new Answer(500, "{}"));
-        assertThrows(UnsupportedOperationException.class, () -> service.sendDeviceStatus(id));
-    }
-
-    @Test
-    void sendDeviceStatusWithoutStateMeansUnavailable() {
-        UUID id = UUID.randomUUID();
-        answers.put("POST /devices/" + id + "/status", new Answer(200, "{}"));
-        assertThrows(UnsupportedOperationException.class, () -> service.sendDeviceStatus(id));
-    }
-
-    @Test
-    void sendDeviceStatusWithUnknownStateMeansUnavailable() {
-        UUID id = UUID.randomUUID();
-        answers.put("POST /devices/" + id + "/status", new Answer(200, "{\"state\":\"BROKEN\"}"));
-        assertThrows(UnsupportedOperationException.class, () -> service.sendDeviceStatus(id));
-    }
-
-    @Test
-    void sendDeviceStatusWithGarbageMeansUnavailable() {
-        UUID id = UUID.randomUUID();
-        answers.put("POST /devices/" + id + "/status", new Answer(200, "not json"));
-        assertThrows(UnsupportedOperationException.class, () -> service.sendDeviceStatus(id));
-    }
-
-    @Test
-    void requestWhenServiceIsDownMeansUnavailable() throws Exception {
-        NotificationService down = new NotificationService("http://127.0.0.1:" + freePort(), (type, body) -> { throw new AssertionError(type); });
-        assertThrows(UnsupportedOperationException.class, () -> down.sendDeviceStatus(UUID.randomUUID()));
-    }
-
-    // ---------- настройки ----------
-
-    @Test
-    void getDefaultsParsesSettings() {
-        answers.put("GET /settings", new Answer(200, "{\"norm\":20.5,\"deviation\":3.0}"));
-        assertEquals(new NotificationService.Settings(20.5, 3.0), service.getDefaults());
-    }
-
-    @Test
-    void getDefaultsErrorMeansUnavailable() {
-        answers.put("GET /settings", new Answer(503, ""));
-        assertThrows(UnsupportedOperationException.class, () -> service.getDefaults());
-    }
-
-    @Test
-    void updateDefaultsSendsJsonAndReturnsAnswer() throws Exception {
-        answers.put("PUT /settings", new Answer(200, "{\"norm\":25.0,\"deviation\":2.0}"));
-
-        NotificationService.Settings result = service.updateDefaults(new NotificationService.Settings(25.0, 2.0));
-
-        assertEquals(new NotificationService.Settings(25.0, 2.0), result);
-        Received r = next();
-        assertEquals("PUT", r.method());
-        assertTrue(r.body().contains("\"norm\":25.0"), r.body());
-    }
-
-    @Test
-    void updateDefaults400BecomesValidationException() {
-        answers.put("PUT /settings", new Answer(400, "{\"deviation\":\"должно быть больше 0\"}"));
-        ValidationException e = assertThrows(ValidationException.class,
-                () -> service.updateDefaults(new NotificationService.Settings(25.0, -1.0)));
-        assertEquals("должно быть больше 0", e.getErrors().get("deviation"));
-    }
-
-    private static int freePort() throws IOException {
-        try (ServerSocket s = new ServerSocket(0)) {
-            return s.getLocalPort();
-        }
+        service.requestDeviceStatus(id);
+        Received message = next();
+        assertEquals("device-status-requested", message.path());
+        assertEquals(Map.of("deviceId", id.toString()), Json.MAPPER.readValue(message.body(),
+                new TypeReference<Map<String, String>>() {}));
     }
 }
