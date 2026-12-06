@@ -37,14 +37,12 @@ class NotificationServiceTest {
     // ---------- события ----------
 
     @Test
-    void deviceRegisteredEventHasDeviceDetails() throws Exception {
+    void deviceRegistrationDoesNotEmitNotification() throws Exception {
         UUID id = UUID.randomUUID();
         service.notifyDeviceRegistered(new DeviceDto(id, null, "Термометр", "Acme", 5, DeviceState.ON, null, null));
 
-        Received r = next();
-        assertEquals("device-registered", r.path());
-        assertTrue(r.body().contains(id.toString()));
-        assertTrue(r.body().contains("\"batteryLevel\":5"));
+        assertTrue(received.isEmpty(),
+                "Device registration must not emit a notification");
     }
 
     @Test
@@ -93,17 +91,15 @@ class NotificationServiceTest {
     void outboxFailurePropagatesForRollback() {
         NotificationService broken = new NotificationService(
                 (type, payload) -> { throw new IllegalStateException("outbox failure"); });
-        assertThrows(IllegalStateException.class, () -> broken.notifyDeviceRegistered(
-                new DeviceDto(UUID.randomUUID(), null, "n", "m", 5, DeviceState.ON, null, null)));
+        assertThrows(IllegalStateException.class, () -> broken.batteryLow(
+                UUID.randomUUID(), new BatteryCheckResult(true, 12, 8, 20)));
     }
 
     @Test
-    void statusEventContainsOnlyTheRequestedDeviceId() throws Exception {
+    void deviceStatusDoesNotEmitAutomaticNotification() throws Exception {
         UUID id = UUID.randomUUID();
         service.requestDeviceStatus(id);
-        Received message = next();
-        assertEquals("device-status-requested", message.path());
-        assertEquals(Map.of("deviceId", id.toString()), Json.MAPPER.readValue(message.body(),
-                new TypeReference<Map<String, String>>() {}));
+        assertTrue(received.isEmpty(),
+                "Automatic device status notifications are disabled");
     }
 }

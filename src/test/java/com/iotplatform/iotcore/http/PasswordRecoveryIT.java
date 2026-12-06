@@ -161,7 +161,7 @@ class PasswordRecoveryIT extends OutboxRouterFixture {
     }
 
     @Test
-    void issuesCodeWithoutEncryptionKey() {
+    void issuesCodeWithoutEncryptionKey() throws Exception {
         registerUser();
         var recovery = new PasswordRecovery(db, outbox::enqueue,
                 PasswordRecoveryKeys.fromEnvironment(Map.of()), FRONTEND);

@@ -167,6 +167,7 @@ class PostgresRepositoriesTest {
         row.put("birthdate", LocalDate.of(2005, 1, 1));
         row.put("password_hash", new byte[]{9});
         row.put("user_role", "admin");
+        row.put("is_confirmed", true);
         db.rowsToReturn = List.of(row);
 
         UserEntity u = new PostgresUserRepository(db).findById(id).orElseThrow();
@@ -177,6 +178,7 @@ class PostgresRepositoriesTest {
         assertEquals(LocalDate.of(2005, 1, 1), u.getDateOfBirth());
         assertArrayEquals(new byte[]{9}, u.getPasswordHash());
         assertEquals(UserRole.ADMIN, u.getRole());
+        assertTrue(u.isConfirmed());
     }
 
     @Test

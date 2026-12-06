@@ -75,8 +75,10 @@ class ApiRouterTest {
 
     @Test
     void createdDeviceAppearsInOwnerListAndSearch() throws Exception {
-        var owner = json(call("POST", "/api/users",
-                "{\"email\":\"owner@example.org\",\"password\":\"password123\"}")).get("id");
+        var registration = call("POST", "/api/users",
+                "{\"email\":\"owner@example.org\",\"password\":\"password123\"}");
+        assertEquals(201, registration.status());
+        var owner = users.findByEmail("owner@example.org").orElseThrow().getId();
         UUID id = UUID.randomUUID();
         var created = call("POST", "/api/devices", """
                 {"deviceId":"%s","userId":"%s","name":"Room Sensor","state":"OFF"}
@@ -123,7 +125,9 @@ class ApiRouterTest {
                 {"email":"phone@example.org","password":"password123"}
                 """);
         assertEquals(201, created.status());
-        String path = "/api/users/" + json(created).get("id");
+        var user = users.findByEmail("phone@example.org").orElseThrow();
+        user.setConfirmed(true);
+        String path = "/api/users/" + user.getId();
         for (String phone : new String[]{"+79001234567", "89001234567"}) {
             var updated = call("PUT", path, "{\"phone\":\"" + phone + "\"}");
             assertEquals(200, updated.status());
@@ -291,17 +295,23 @@ class ApiRouterTest {
                 "{\"email\":\"V@X.ru\",\"password\":\"password123\",\"dateOfBirth\":\"2005-03-01\"}");
         assertEquals(201, r.status());
         Map<String, Object> body = json(r);
-        assertEquals("v@x.ru", body.get("email"));
-        assertEquals("GUEST", body.get("role"));
-        assertEquals("2005-03-01", body.get("dateOfBirth"));
+        assertEquals(Map.of("status", "PENDING_CONFIRMATION"), body);
+        var user = users.findByEmail("v@x.ru").orElseThrow();
+        assertEquals("v@x.ru", user.getEmail());
+        assertEquals("GUEST", user.getRole().name());
+        assertEquals(java.time.LocalDate.of(2005, 3, 1), user.getDateOfBirth());
+        assertFalse(user.isConfirmed());
         assertFalse(body.containsKey("password"));
         assertFalse(body.containsKey("passwordHash"));
     }
 
     @Test
     void userFlow() throws Exception {
-        String id = json(call("POST", "/api/users", "{\"email\":\"v@x.ru\",\"password\":\"password123\"}"))
-                .get("id").toString();
+        assertEquals(201, call("POST", "/api/users",
+                "{\"email\":\"v@x.ru\",\"password\":\"password123\"}").status());
+        var user = users.findByEmail("v@x.ru").orElseThrow();
+        user.setConfirmed(true);
+        String id = user.getId().toString();
 
         assertEquals(200, call("GET", "/api/users/" + id, null).status());
 
@@ -367,10 +377,18 @@ class ApiRouterTest {
     void loginAuthenticatesExistingHashAndReturnsId() throws Exception {
         var created = call("POST", "/api/users",
                 "{\"email\":\"login@example.org\",\"password\":\"password123\"}");
+        assertEquals(201, created.status());
+        var user = users.findByEmail("login@example.org").orElseThrow();
+        var pending = call("POST", "/api/login",
+                "{\"email\":\"login@example.org\",\"password\":\"password123\"}");
+        assertEquals(403, pending.status());
+        assertEquals("EMAIL_NOT_CONFIRMED", json(pending).get("error"));
+
+        user.setConfirmed(true);
         var login = call("POST", "/api/login",
                 "{\"email\":\" LOGIN@example.org \",\"password\":\"password123\"}");
         assertEquals(200, login.status());
-        assertEquals(Map.of("id", json(created).get("id")), json(login));
+        assertEquals(Map.of("id", user.getId().toString()), json(login));
     }
 
     @Test
